@@ -15,6 +15,15 @@ datadir <- "/Volumes/enhydra/data/kelp_recovery/"
 fig_dir <- here("figures")
 dir_create(fig_dir)
 
+# Maximum distance from shore used to identify landward white-zone dives
+white_zone_shore_dist_m <- 100
+
+# Maximum distance outside the kelp edge retained for the distance analysis
+max_outside_kelp_edge_dist_m <- 200
+
+# Width of distance bins
+dist_bin_width_m <- 20
+
 ################################################################################
 # Step 1 - load data
 
@@ -58,7 +67,7 @@ foreign <- ne_countries(
 # Step 2 - themes and colors
 
 my_theme <- theme(
-  axis.text = element_text(size = 7),
+  axis.text = element_text(size = 8.5, color = "black"),
   axis.title = element_blank(),
   panel.grid.major = element_blank(),
   panel.grid.minor = element_blank(),
@@ -68,21 +77,33 @@ my_theme <- theme(
 )
 
 base_theme <- theme(
-  axis.text = element_text(size = 10, color = "black"),
-  axis.text.y = element_text(angle = 90, hjust = 0.5, color = "black"),
-  axis.title = element_text(size = 10, color = "black"),
-  plot.title = element_text(size = 12, face = "bold", color = "black"),
+  axis.text = element_text(size = 11, color = "black"),
+  axis.text.y = element_text(
+    angle = 90,
+    hjust = 0.5,
+    color = "black"
+  ),
+  axis.title = element_text(size = 12, color = "black"),
+  plot.title = element_text(
+    size = 14,
+    face = "bold",
+    color = "black"
+  ),
   panel.grid.major = element_blank(),
   panel.grid.minor = element_blank(),
   panel.background = element_blank(),
   axis.line = element_line(colour = "black"),
   legend.key = element_blank(),
-  legend.background = element_rect(fill = alpha("blue", 0)),
+  legend.background = element_blank(),
   legend.key.height = unit(1, "lines"),
-  legend.text = element_text(size = 9, color = "black"),
-  legend.title = element_text(size = 10, color = "black"),
+  legend.text = element_text(size = 10, color = "black"),
+  legend.title = element_text(size = 11, color = "black"),
   strip.background = element_blank(),
-  strip.text = element_text(size = 10, face = "bold", color = "black")
+  strip.text = element_text(
+    size = 11,
+    face = "bold",
+    color = "black"
+  )
 )
 
 ################################################################################
@@ -119,10 +140,14 @@ make_transect_swath <- function(x, y, heading_deg, length_m = 80, width_m = 20) 
   
   p1 <- c(x + px * half_width, y + py * half_width)
   p2 <- c(x - px * half_width, y - py * half_width)
-  p3 <- c(x - px * half_width + dx * length_m,
-          y - py * half_width + dy * length_m)
-  p4 <- c(x + px * half_width + dx * length_m,
-          y + py * half_width + dy * length_m)
+  p3 <- c(
+    x - px * half_width + dx * length_m,
+    y - py * half_width + dy * length_m
+  )
+  p4 <- c(
+    x + px * half_width + dx * length_m,
+    y + py * half_width + dy * length_m
+  )
   
   st_polygon(list(rbind(p1, p2, p3, p4, p1)))
 }
@@ -245,29 +270,58 @@ classify_dives_by_year <- function(focal_year) {
     st_geometry() %>%
     st_union()
   
+  # Connect each dive to the nearest point on the kelp edge
   nearest_edge_lines <- st_nearest_points(
     st_geometry(focal_dives_year),
     kelp_edge_geom_year
   )
   
+  # Extract the kelp-edge endpoint from each nearest-point line
   nearest_edge_pts <- nearest_edge_lines %>%
     st_line_sample(sample = 1) %>%
     st_cast("POINT") %>%
     st_sf(geometry = .) %>%
     st_set_crs(32610)
   
+  # Calculate distance from each nearest kelp-edge point to land
   nearest_edge_pts <- nearest_edge_pts %>%
     mutate(
-      edge_dist_to_land_m = as.numeric(st_distance(geometry, land_utm))
+      edge_dist_to_land_m = as.numeric(
+        st_distance(geometry, land_utm)
+      )
     )
   
   focal_dives_screened_year <- focal_dives_year %>%
     mutate(
-      in_forest = lengths(st_intersects(geometry, kelp_forest_year)) > 0,
-      dist_to_land_m = as.numeric(st_distance(geometry, land_utm)),
+      
+      # Identify dives inside mapped kelp canopy
+      in_forest = lengths(
+        st_intersects(geometry, kelp_forest_year)
+      ) > 0,
+      
+      # Calculate distance from each dive to land
+      dist_to_land_m = as.numeric(
+        st_distance(geometry, land_utm)
+      ),
+      
+      # Attach the land distance of the nearest kelp-edge point
       edge_dist_to_land_m = nearest_edge_pts$edge_dist_to_land_m,
-      landward_white_zone = !in_forest & dist_to_land_m < edge_dist_to_land_m,
-      dist_to_nearest_kelp_edge_m = as.numeric(st_distance(geometry, kelp_edge_year)),
+      
+      # Drop outside-canopy dives only when they are:
+      # 1) within 100 m of shore, and
+      # 2) closer to shore than the nearest kelp-edge point
+      landward_white_zone =
+        !in_forest &
+        dist_to_land_m <= white_zone_shore_dist_m &
+        dist_to_land_m < edge_dist_to_land_m,
+      
+      # Calculate distance to nearest kelp edge
+      dist_to_nearest_kelp_edge_m = as.numeric(
+        st_distance(geometry, kelp_edge_year)
+      ),
+      
+      # Positive distances are inside canopy;
+      # negative distances are outside canopy
       signed_dist_to_nearest_kelp_edge_m = case_when(
         in_forest ~ dist_to_nearest_kelp_edge_m,
         TRUE ~ -dist_to_nearest_kelp_edge_m
@@ -288,14 +342,59 @@ classify_dives_by_year <- function(focal_year) {
 }
 
 ################################################################################
-# Step 10 - identify and drop landward white-zone dives
+# Step 10 - identify landward white-zone dives
 
 focal_dives_screened <- bind_rows(
   classify_dives_by_year(2024),
   classify_dives_by_year(2025)
 )
 
-# Optional QA map to inspect dropped points
+################################################################################
+# Step 11 - summarize retained and dropped dives by year
+
+white_zone_summary <- focal_dives_screened %>%
+  st_drop_geometry() %>%
+  count(
+    year,
+    landward_white_zone,
+    name = "n_dives"
+  )
+
+white_zone_summary
+
+################################################################################
+# Step 12 - optional white-zone sensitivity check
+
+white_zone_sensitivity <- focal_dives_screened %>%
+  st_drop_geometry() %>%
+  group_by(year) %>%
+  summarise(
+    total_dives = n(),
+    dropped_50_m = sum(
+      !in_forest &
+        dist_to_land_m <= 50 &
+        dist_to_land_m < edge_dist_to_land_m,
+      na.rm = TRUE
+    ),
+    dropped_100_m = sum(
+      !in_forest &
+        dist_to_land_m <= 100 &
+        dist_to_land_m < edge_dist_to_land_m,
+      na.rm = TRUE
+    ),
+    dropped_150_m = sum(
+      !in_forest &
+        dist_to_land_m <= 150 &
+        dist_to_land_m < edge_dist_to_land_m,
+      na.rm = TRUE
+    ),
+    .groups = "drop"
+  )
+
+white_zone_sensitivity
+
+################################################################################
+# Step 13 - optional QA map to inspect dropped points
 
 p_white_zone_check <- ggplot() +
   geom_sf(
@@ -311,7 +410,8 @@ p_white_zone_check <- ggplot() +
     alpha = 0.65
   ) +
   geom_sf(
-    data = focal_dives_screened %>% st_transform(4326),
+    data = focal_dives_screened %>%
+      st_transform(4326),
     aes(fill = landward_white_zone),
     color = "black",
     shape = 21,
@@ -352,43 +452,85 @@ ggsave(
   bg = "white"
 )
 
-# Final screened dive data used for all analyses below
+################################################################################
+# Step 14 - create final screened dive data
 
 focal_dives <- focal_dives_screened %>%
   filter(!landward_white_zone) %>%
-  select(-dist_to_land_m, -edge_dist_to_land_m, -landward_white_zone)
-
-################################################################################
-# Step 11 - retain dives within 200 m of benthic transect centroids
-
-#focal_dives <- focal_dives %>%
-#  filter(
-#    lengths(st_intersects(geometry, benthic_site_buffer_union)) > 0
-#  )
-
-################################################################################
-# Step 12 - bin retained successful urchin dives by 20 m distance bins
-
-all_urchin_dive_dist_sum <- focal_dives %>%
-  st_drop_geometry() %>%
-  filter(
-    signed_dist_to_nearest_kelp_edge_m >= -500
-  ) %>%
-  mutate(
-    dist_bin = round(signed_dist_to_nearest_kelp_edge_m / 20) * 20
-  ) %>%
-  count(dist_bin, name = "n_dives") %>%
-  complete(
-    dist_bin = seq(
-      -500,
-      ceiling(max(dist_bin, na.rm = TRUE) / 20) * 20,
-      by = 20
-    ),
-    fill = list(n_dives = 0)
+  select(
+    -dist_to_land_m,
+    -edge_dist_to_land_m,
+    -landward_white_zone
   )
 
 ################################################################################
-# Step 13 - California inset
+# Step 15 - calculate maximum observed distance inside kelp canopy
+
+max_inside_dist_m <- focal_dives %>%
+  st_drop_geometry() %>%
+  filter(
+    signed_dist_to_nearest_kelp_edge_m > 0
+  ) %>%
+  summarise(
+    max_inside_dist_m = max(
+      signed_dist_to_nearest_kelp_edge_m,
+      na.rm = TRUE
+    )
+  ) %>%
+  pull(max_inside_dist_m)
+
+# Round maximum interior distance up to the next 20 m bin
+max_inside_bin_m <- ceiling(
+  max_inside_dist_m / dist_bin_width_m
+) * dist_bin_width_m
+
+message(
+  glue(
+    "Maximum observed distance inside kelp canopy: ",
+    "{round(max_inside_dist_m, 1)} m"
+  )
+)
+
+message(
+  glue(
+    "Positive x-axis limit rounded to: ",
+    "{max_inside_bin_m} m"
+  )
+)
+
+################################################################################
+# Step 16 - bin retained successful urchin dives by 20 m distance bins
+
+all_urchin_dive_dist_sum <- focal_dives %>%
+  filter(
+    signed_dist_to_nearest_kelp_edge_m >=
+      -max_outside_kelp_edge_dist_m,
+    signed_dist_to_nearest_kelp_edge_m <=
+      max_inside_bin_m
+  ) %>%
+  st_drop_geometry() %>%
+  mutate(
+    dist_bin = round(
+      signed_dist_to_nearest_kelp_edge_m / dist_bin_width_m
+    ) * dist_bin_width_m
+  ) %>%
+  count(
+    dist_bin,
+    name = "n_dives"
+  ) %>%
+  complete(
+    dist_bin = seq(
+      -max_outside_kelp_edge_dist_m,
+      max_inside_bin_m,
+      by = dist_bin_width_m
+    ),
+    fill = list(
+      n_dives = 0
+    )
+  )
+
+################################################################################
+# Step 17 - California inset
 
 ca_inset <- ggplot() +
   geom_sf(
@@ -411,7 +553,7 @@ ca_inset <- ggplot() +
     ymax = 37.1,
     color = "black",
     fill = NA,
-    lwd = 0.8
+    linewidth = 0.8
   ) +
   coord_sf(
     xlim = c(-124.5, -117),
@@ -436,31 +578,72 @@ ca_inset <- ggplot() +
 ca_inset_grob <- ggplotGrob(ca_inset)
 
 ################################################################################
-# Step 14 - Panel A: map of retained successful urchin foraging dives in 2024
+# Step 18 - Panel A: map of retained successful urchin foraging dives in 2024
 
 A <- ggplot() +
   
   geom_sf(
-    data = planet_dat %>% filter(year == 2024),
-    fill = "#1B9E77",
+    data = planet_dat %>%
+      filter(year == 2024),
+    aes(fill = "Kelp presence"),
     color = NA,
-    alpha = 0.65
+    alpha = 0.65,
+    show.legend = TRUE
   ) +
   
   geom_sf(
     data = ca_counties,
     color = "grey70",
     fill = "grey85",
-    linewidth = 0.2
+    linewidth = 0.2,
+    show.legend = FALSE
   ) +
   
   geom_sf(
-    data = focal_dives %>% filter(year == 2024) %>% st_transform(4326),
+    data = focal_dives %>%
+      filter(year == 2024) %>%
+      st_transform(4326),
+    aes(shape = "Successful urchin dive"),
     color = "black",
     fill = "#7570B3",
-    shape = 21,
-    size = 0.5,
-    alpha = 0.4
+    size = 0.65,
+    alpha = 0.4,
+    show.legend = TRUE
+  ) +
+  
+  scale_fill_manual(
+    values = c(
+      "Kelp presence" = "#1B9E77"
+    ),
+    name = NULL
+  ) +
+  
+  scale_shape_manual(
+    values = c(
+      "Successful urchin dive" = 21
+    ),
+    name = NULL
+  ) +
+  
+  guides(
+    fill = guide_legend(
+      order = 1,
+      override.aes = list(
+        color = NA,
+        fill = "#1B9E77",
+        alpha = 0.65
+      )
+    ),
+    shape = guide_legend(
+      order = 2,
+      override.aes = list(
+        shape = 21,
+        size = 3,
+        color = "black",
+        fill = "#7570B3",
+        alpha = 0.8
+      )
+    )
   ) +
   
   annotation_custom(
@@ -474,15 +657,15 @@ A <- ggplot() +
   annotation_north_arrow(
     location = "tr",
     which_north = "true",
-    height = unit(0.45, "cm"),
-    width = unit(0.45, "cm"),
+    height = unit(0.5, "cm"),
+    width = unit(0.5, "cm"),
     style = north_arrow_orienteering(text_col = NA)
   ) +
   
   annotation_scale(
     location = "br",
     width_hint = 0.25,
-    text_cex = 0.7
+    text_cex = 0.8
   ) +
   
   coord_sf(
@@ -502,54 +685,122 @@ A <- ggplot() +
   my_theme +
   
   theme(
-    plot.tag = element_text(face = "plain", color = "black"),
-    plot.title = element_text(size = 10, face = "bold", hjust = 0.5),
-    axis.text = element_text(size = 7, color = "black"),
-    axis.title = element_blank()
+    plot.tag = element_text(
+      size = 14,
+      face = "plain",
+      color = "black"
+    ),
+    plot.title = element_text(
+      size = 12,
+      face = "bold",
+      hjust = 0
+    ),
+    plot.title.position = "panel",
+    axis.text = element_text(
+      size = 8.5,
+      color = "black"
+    ),
+    axis.title = element_blank(),
+    legend.position = c(0.98, 0.09),
+    legend.justification = c(1, 0),
+    legend.direction = "vertical",
+    legend.background = element_rect(
+      fill = NA,
+      color = NA
+    ),
+    legend.key = element_blank(),
+    legend.text = element_text(
+      size = 8.5,
+      color = "black"
+    ),
+    legend.spacing.y = unit(0.03, "cm"),
+    legend.key.height = unit(0.45, "cm"),
+    legend.key.width = unit(0.45, "cm")
   )
 
 A
 
 ################################################################################
-# Step 15 - Panel B: map of retained successful urchin foraging dives in 2025
+# Step 19 - Panel B: map of retained successful urchin foraging dives in 2025
 
 B <- ggplot() +
   
   geom_sf(
-    data = planet_dat %>% filter(year == 2025),
-    fill = "#1B9E77",
+    data = planet_dat %>%
+      filter(year == 2025),
+    aes(fill = "Kelp presence"),
     color = NA,
-    alpha = 0.65
+    alpha = 0.65,
+    show.legend = TRUE
   ) +
   
   geom_sf(
     data = ca_counties,
     color = "grey70",
     fill = "grey85",
-    linewidth = 0.2
+    linewidth = 0.2,
+    show.legend = FALSE
   ) +
   
   geom_sf(
-    data = focal_dives %>% filter(year == 2025) %>% st_transform(4326),
+    data = focal_dives %>%
+      filter(year == 2025) %>%
+      st_transform(4326),
+    aes(shape = "Successful urchin dive"),
     color = "black",
     fill = "#7570B3",
-    shape = 21,
-    size = 0.5,
-    alpha = 0.4
+    size = 0.65,
+    alpha = 0.4,
+    show.legend = TRUE
+  ) +
+  
+  scale_fill_manual(
+    values = c(
+      "Kelp presence" = "#1B9E77"
+    ),
+    name = NULL
+  ) +
+  
+  scale_shape_manual(
+    values = c(
+      "Successful urchin dive" = 21
+    ),
+    name = NULL
+  ) +
+  
+  guides(
+    fill = guide_legend(
+      order = 1,
+      override.aes = list(
+        color = NA,
+        fill = "#1B9E77",
+        alpha = 0.65
+      )
+    ),
+    shape = guide_legend(
+      order = 2,
+      override.aes = list(
+        shape = 21,
+        size = 3,
+        color = "black",
+        fill = "#7570B3",
+        alpha = 0.8
+      )
+    )
   ) +
   
   annotation_north_arrow(
     location = "tr",
     which_north = "true",
-    height = unit(0.45, "cm"),
-    width = unit(0.45, "cm"),
+    height = unit(0.5, "cm"),
+    width = unit(0.5, "cm"),
     style = north_arrow_orienteering(text_col = NA)
   ) +
   
   annotation_scale(
     location = "br",
     width_hint = 0.25,
-    text_cex = 0.7
+    text_cex = 0.8
   ) +
   
   coord_sf(
@@ -569,20 +820,58 @@ B <- ggplot() +
   my_theme +
   
   theme(
-    plot.tag = element_text(face = "plain", color = "black"),
-    plot.title = element_text(size = 10, face = "bold", hjust = 0.5),
-    axis.text = element_text(size = 7, color = "black"),
-    axis.title = element_blank()
+    plot.tag = element_text(
+      size = 14,
+      face = "plain",
+      color = "black"
+    ),
+    plot.title = element_text(
+      size = 12,
+      face = "bold",
+      hjust = 0
+    ),
+    plot.title.position = "panel",
+    axis.text = element_text(
+      size = 8.5,
+      color = "black"
+    ),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.title = element_blank(),
+    legend.position = c(0.98, 0.09),
+    legend.justification = c(1, 0),
+    legend.direction = "vertical",
+    legend.background = element_rect(
+      fill = NA,
+      color = NA
+    ),
+    legend.key = element_blank(),
+    legend.text = element_text(
+      size = 8.5,
+      color = "black"
+    ),
+    legend.spacing.y = unit(0.03, "cm"),
+    legend.key.height = unit(0.45, "cm"),
+    legend.key.width = unit(0.45, "cm")
   )
 
 B
 
 ################################################################################
-# Step 16 - Panel C: retained successful urchin dives relative to nearest kelp patch
+# Step 20 - confirm plots convert to grobs
+
+ggplotGrob(A)
+ggplotGrob(B)
+
+################################################################################
+# Step 21 - Panel C: retained successful urchin dives relative to nearest kelp patch
 
 C <- ggplot(
   all_urchin_dive_dist_sum,
-  aes(x = dist_bin, y = n_dives)
+  aes(
+    x = dist_bin,
+    y = n_dives
+  )
 ) +
   geom_vline(
     xintercept = 0,
@@ -595,14 +884,20 @@ C <- ggplot(
     color = "black"
   ) +
   geom_point(
-    size = 2,
+    size = 2.5,
     color = "black"
   ) +
   scale_x_continuous(
-    breaks = scales::pretty_breaks(n = 8)
+    breaks = scales::pretty_breaks(n = 8),
+    limits = c(
+      -max_outside_kelp_edge_dist_m,
+      max_inside_bin_m
+    )
   ) +
   scale_y_continuous(
-    expand = expansion(mult = c(0, 0.05))
+    expand = expansion(
+      mult = c(0, 0.05)
+    )
   ) +
   labs(
     x = "Distance to nearest kelp patch edge (m)",
@@ -612,7 +907,25 @@ C <- ggplot(
   theme_bw() +
   base_theme +
   theme(
-    plot.tag = element_text(face = "plain", color = "black"),
+    plot.tag = element_text(
+      size = 14,
+      face = "plain",
+      color = "black"
+    ),
+    axis.text = element_text(
+      size = 11,
+      color = "black"
+    ),
+    axis.text.y = element_text(
+      size = 11,
+      angle = 90,
+      hjust = 0.5,
+      color = "black"
+    ),
+    axis.title = element_text(
+      size = 12,
+      color = "black"
+    ),
     panel.grid.major = element_blank(),
     panel.grid.minor = element_blank()
   )
@@ -620,7 +933,7 @@ C <- ggplot(
 C
 
 ################################################################################
-# Step 17 - combine final figure
+# Step 22 - combine final figure
 
 top_row <- ggarrange(
   A,
@@ -643,13 +956,13 @@ g_foraging_final <- ggarrange(
 g_foraging_final
 
 ################################################################################
-# Step 18 - save final figure
+# Step 23 - save final figure
 
 ggsave(
   here("figures", "Fig2_foraging_dives_map_2024_2025.png"),
   g_foraging_final,
   width = 10,
-  height = 8,
+  height = 10,
   dpi = 600,
   bg = "white"
 )
