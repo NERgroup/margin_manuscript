@@ -65,10 +65,10 @@ my_theme <- theme(
 )
 
 base_theme <- theme(
-  axis.text = element_text(size = 12, color = "black"),
-  axis.text.y = element_text(angle = 90, hjust = 0.5, color = "black"),
-  axis.title = element_text(size = 13, color = "black"),
-  plot.title = element_text(size = 13, face = "bold", color = "black"),
+  axis.text = element_text(size = 13, color = "black"),
+  axis.text.y = element_text(angle = 0, hjust = 1, color = "black"),
+  axis.title = element_text(size = 14, color = "black"),
+  plot.title = element_text(size = 14, face = "bold", color = "black"),
   panel.grid.major = element_blank(),
   panel.grid.minor = element_blank(),
   panel.background = element_blank(),
@@ -84,7 +84,8 @@ base_theme <- theme(
 
 map_tag_theme <- theme(
   plot.margin = margin(2, 2, 2, 2),
-  plot.tag = element_text(size = 13, face = "plain", color = "black")
+  plot.tag = element_text(size = 14, face = "plain", color = "black"),
+  plot.tag.position = "topleft"
 )
 
 ################################################################################
@@ -244,165 +245,173 @@ gonad_sum <- margin_plot_dat %>%
   ) %>%
   filter(n > 0)
 
-combo_long <- bind_rows(
-  behavior_sum %>%
-    transmute(
-      dist_from_margin,
-      mean_plot = mean,
-      se_plot = se,
-      metric = "Behavior"
-    ),
-  urchin_sum %>%
-    transmute(
-      dist_from_margin,
-      mean_plot = mean,
-      se_plot = se,
-      metric = "Urchin density"
-    ),
-  macro_sum %>%
-    transmute(
-      dist_from_margin,
-      mean_plot = log1p(mean),
-      se_plot = log1p(mean + se) - log1p(mean),
-      metric = "Macroalgal density"
-    ),
-  gonad_sum %>%
-    transmute(
-      dist_from_margin,
-      mean_plot = mean,
-      se_plot = se,
-      metric = "Gonad index"
-    )
-) %>%
-  mutate(
-    metric = factor(
-      metric,
-      levels = c(
-        "Macroalgal density",
-        "Behavior",
-        "Urchin density",
-        "Gonad index"
-      )
-    )
+macro_plot_dat <- macro_sum %>%
+  transmute(
+    dist_from_margin,
+    mean_plot = log1p(mean),
+    se_plot = log1p(mean + se) - log1p(mean)
+  )
+
+behavior_plot_dat <- behavior_sum %>%
+  transmute(
+    dist_from_margin,
+    mean_plot = mean,
+    se_plot = se
+  )
+
+urchin_plot_dat <- urchin_sum %>%
+  transmute(
+    dist_from_margin,
+    mean_plot = mean,
+    se_plot = se
+  )
+
+gonad_plot_dat <- gonad_sum %>%
+  transmute(
+    dist_from_margin,
+    mean_plot = mean,
+    se_plot = se
   )
 
 ################################################################################
-#Step 8 - Panels B-E: faceted margin-transition figure
+# Step 8 - build margin-gradient panels individually
+################################################################################
 
-p_faceted_margin <- ggplot(
-  combo_long,
-  aes(
-    x = dist_from_margin,
-    y = mean_plot,
-    color = metric,
-    fill = metric
-  )
-) +
-  
-  annotate(
-    "rect",
-    xmin = -Inf,
-    xmax = 0,
-    ymin = -Inf,
-    ymax = Inf,
-    fill = "#7570B3",
-    alpha = 0.2
-  ) +
-  
-  annotate(
-    "rect",
-    xmin = 0,
-    xmax = Inf,
-    ymin = -Inf,
-    ymax = Inf,
-    fill = "#1B9E77",
-    alpha = 0.2
-  ) +
-  
-  geom_vline(
-    xintercept = 0,
-    linetype = "dashed",
-    linewidth = 1,
-    color = "black"
-  ) +
-  
-  geom_ribbon(
-    aes(
-      ymin = mean_plot - se_plot,
-      ymax = mean_plot + se_plot
-    ),
-    alpha = 0.18,
-    color = NA
-  ) +
-  
-  geom_line(linewidth = 1.1) +
-  
-  geom_point(size = 1.7) +
-  
-  scale_color_manual(
-    values = c(
-      "Behavior" = "#333333",
-      "Urchin density" = "#7570B3",
-      "Macroalgal density" = "#1B9E77",
-      "Gonad index" = "#1F78B4"
-    )
-  ) +
-  
-  scale_fill_manual(
-    values = c(
-      "Behavior" = "#333333",
-      "Urchin density" = "#7570B3",
-      "Macroalgal density" = "#1B9E77",
-      "Gonad index" = "#1F78B4"
-    )
-  ) +
-  
-  scale_y_continuous(
-    breaks = scales::breaks_pretty(n = 3)
-  ) +
-  
-  facet_wrap(
-    ~ metric,
-    ncol = 1,
-    scales = "free_y",
-    labeller = labeller(
-      metric = c(
-        "Macroalgal density" =
-          "B. Macroalgal density [log(x + 1)\n(no. stipe per 10m²)]",
-        "Behavior" =
-          "C. Proportion of concealed sea urchins",
-        "Urchin density" =
-          "D. Purple urchin density\n(no. indiv. per 10m²)",
-        "Gonad index" =
-          "E. Gonad index"
-      )
-    )
-  ) +
-  
-  labs(
-    x = "Distance from macroalgal margin (m)",
-    y = NULL,
-    color = NULL,
-    fill = NULL
-  ) +
-  
-  theme_bw() +
-  base_theme +
-  
-  theme(
-    legend.position = "none",
-    strip.text = element_text(
-      size = 10,
-      face = "bold",
-      hjust = 0,
+make_margin_panel <- function(
+  data,
+  title,
+  tag,
+  y_title,
+  color,
+  x_title = NULL,
+  show_x_axis = FALSE
+) {
+  ggplot(data, aes(x = dist_from_margin, y = mean_plot)) +
+    annotate(
+      "rect",
+      xmin = -Inf,
+      xmax = 0,
+      ymin = -Inf,
+      ymax = Inf,
+      fill = "#7570B3",
+      alpha = 0.2
+    ) +
+    annotate(
+      "rect",
+      xmin = 0,
+      xmax = Inf,
+      ymin = -Inf,
+      ymax = Inf,
+      fill = "#1B9E77",
+      alpha = 0.2
+    ) +
+    geom_vline(
+      xintercept = 0,
+      linetype = "dashed",
+      linewidth = 1,
       color = "black"
-    ),
-    strip.background = element_blank(),
-    panel.grid.minor = element_blank(),
-    plot.margin = margin(2, 2, 2, 2)
-  )
+    ) +
+    geom_ribbon(
+      aes(
+        ymin = mean_plot - se_plot,
+        ymax = mean_plot + se_plot
+      ),
+      fill = color,
+      alpha = 0.18,
+      color = NA
+    ) +
+    geom_line(color = color, linewidth = 1.1) +
+    geom_point(color = color, size = 2) +
+    scale_x_continuous(breaks = seq(-40, 40, by = 20)) +
+    labs(
+      title = title,
+      tag = tag,
+      x = x_title,
+      y = y_title
+    ) +
+    theme_bw() +
+    base_theme +
+    map_tag_theme +
+    theme(
+      axis.text = element_text(size = 13, color = "black"),
+      axis.text.y = element_text(size = 15, angle = 0, hjust = 1, color = "black"),
+      axis.title.y = element_text(size = 13, margin = margin(r = 8)),
+      axis.title.x = element_text(size = 13),
+      plot.title = element_text(
+        size = 14,
+        face = "bold",
+        hjust = 0.5,
+        color = "black"
+      ),
+      plot.tag = element_text(size = 14, face = "plain", color = "black"),
+      plot.tag.position = "topleft",
+      legend.position = "none",
+      axis.text.x = if (show_x_axis) {
+        element_text(size = 13, color = "black")
+      } else {
+        element_blank()
+      },
+      axis.ticks.x = if (show_x_axis) {
+        element_line(color = "black")
+      } else {
+        element_blank()
+      },
+      plot.margin = margin(4, 6, 4, 10)
+    )
+}
 
-p_faceted_margin
+p_macro_density <- make_margin_panel(
+  macro_plot_dat,
+  title = "Stipitate kelp density (stipes per 10 m²)",
+  tag = "B",
+  y_title = "log(x + 1)",
+  color = "#1B9E77"
+) +
+  scale_y_continuous(breaks = scales::breaks_pretty(n = 4))
+
+p_behavior <- make_margin_panel(
+  behavior_plot_dat,
+  title = "Urchin concealment",
+  tag = "C",
+  y_title = "Proportion",
+  color = "#333333"
+) +
+  scale_y_continuous(
+    breaks = seq(0, 1, by = 0.25),
+    expand = expansion(mult = c(0, 0))
+  ) +
+  coord_cartesian(ylim = c(0, 1))
+
+p_urchin_density <- make_margin_panel(
+  urchin_plot_dat,
+  title = "Purple urchin density",
+  tag = "D",
+  y_title = "Indiv. / 10 m²",
+  color = "#7570B3"
+) +
+  scale_y_continuous(
+    breaks = seq(0, 200, by = 50),
+    expand = expansion(mult = c(0, 0))
+  ) +
+  coord_cartesian(ylim = c(0, 200))
+
+p_gonad <- make_margin_panel(
+  gonad_plot_dat,
+  title = "Gonad index",
+  tag = "E",
+  y_title = "Mean index",
+  color = "#1F78B4",
+  x_title = "Distance from macroalgal margin (m)",
+  show_x_axis = TRUE
+) +
+  scale_y_continuous(breaks = seq(2, 8, by = 2))
+
+p_margin_panels <- p_macro_density / p_behavior / p_urchin_density / p_gonad +
+  plot_layout(heights = c(1, 1, 1, 1))
+
+p_margin_column <- p_macro_density / p_behavior / p_urchin_density / p_gonad /
+  plot_spacer() +
+  plot_layout(heights = c(1, 1, 1, 1, 0.145))
 
 ################################################################################
 #Step 9 - California inset map
@@ -582,7 +591,7 @@ benthic_map_base <- ggplot() +
     )
   ) +
   coord_sf(
-    xlim = c(-121.99, -121.88),
+    xlim = c(-121.99, -121.87),
     ylim = c(36.53, 36.64),
     expand = FALSE
   ) +
@@ -601,7 +610,7 @@ benthic_map_base <- ggplot() +
       size = 10,
       color = "black"
     ),
-    axis.text.x = element_blank()
+    axis.text.x = element_text(size = 10, color = "black")
   )
 
 benthic_map <- benthic_map_base +
@@ -616,8 +625,8 @@ benthic_map <- benthic_map_base +
 ################################################################################
 #Step 12 - combine panels
 
-g_final <- benthic_map | p_faceted_margin +
-  plot_layout(widths = c(1, 0.92)) &
+g_final <- (benthic_map | p_margin_column) +
+  plot_layout(widths = c(1.2, 0.8)) &
   theme(
     plot.margin = margin(0.5, 0.5, 0.5, 0.5)
   )
@@ -631,7 +640,7 @@ ggsave(
   here("figures", "Fig1_map_and_margin_gradients.png"),
   g_final,
   width = 11,
-  height = 7,
+  height = 8.5,
   dpi = 600,
   bg = "white"
 )
