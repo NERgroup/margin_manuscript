@@ -174,6 +174,247 @@ margin_state <- margin_dat_raw %>%
   )
 
 ################################################################################
+# Step 6b. PERMANOVA on replicated transect-by-zone state vectors
+################################################################################
+
+# These transect-level vectors provide replication for inference; they are not
+# the pooled distance-level points used to draw the state-space trajectory.
+transect_zone_state <- margin_dat_raw %>%
+  mutate(
+    across(all_of(upc_names), ~ replace_na(.x, 0)),
+    prop_exposed = 1 - prop_concealed,
+    margin_zone = case_when(
+      dist_from_margin < 0 ~ "Barren side",
+      dist_from_margin == 0 ~ "Margin",
+      dist_from_margin > 0 ~ "Forest side",
+      TRUE ~ NA_character_
+    ),
+    margin_zone = factor(
+      margin_zone,
+      levels = c("Barren side", "Margin", "Forest side")
+    )
+  ) %>%
+  group_by(site, transect_id, margin_zone) %>%
+  summarize(
+    mean_prop_exposed = if (all(is.na(prop_exposed))) {
+      NA_real_
+    } else {
+      mean(prop_exposed, na.rm = TRUE)
+    },
+    mean_urchin_density_m2 = if (all(is.na(den_purple_urchin))) {
+      NA_real_
+    } else {
+      mean(den_purple_urchin, na.rm = TRUE) / 10
+    },
+    across(all_of(upc_names), ~ mean(.x, na.rm = TRUE)),
+    .groups = "drop"
+  ) %>%
+  rowwise() %>%
+  mutate(
+    shannon = diversity(c_across(all_of(upc_names)), index = "shannon")
+  ) %>%
+  ungroup() %>%
+  select(
+    site,
+    transect_id,
+    margin_zone,
+    mean_prop_exposed,
+    shannon,
+    mean_urchin_density_m2
+  )
+
+# Keep only transects with complete states in all three zones. Exposure is
+# undefined for transect-zones with no observed purple urchins.
+state_test_dat <- transect_zone_state %>%
+  filter(
+    complete.cases(
+      mean_prop_exposed,
+      shannon,
+      mean_urchin_density_m2
+    )
+  ) %>%
+  group_by(transect_id) %>%
+  filter(n_distinct(margin_zone) == 3) %>%
+  ungroup()
+
+state_vars_3d <- state_test_dat %>%
+  select(mean_prop_exposed, shannon, mean_urchin_density_m2) %>%
+  scale() %>%
+  as.data.frame()
+
+state_dist_3d <- dist(state_vars_3d)
+
+state_permutations <- permute::how(
+  nperm = 9999,
+  blocks = state_test_dat$transect_id
+)
+
+set.seed(5039)
+
+state_permanova_3d <- adonis2(
+  state_dist_3d ~ margin_zone,
+  data = state_test_dat,
+  permutations = state_permutations
+)
+
+state_dispersion_3d <- betadisper(
+  state_dist_3d,
+  group = state_test_dat$margin_zone,
+  type = "median"
+)
+
+state_permdisp_3d <- permutest(
+  state_dispersion_3d,
+  permutations = state_permutations
+)
+
+state_zone_pairs <- combn(
+  levels(state_test_dat$margin_zone),
+  2,
+  simplify = FALSE
+)
+
+set.seed(7741)
+
+state_pairwise_permanova_3d <- purrr::map_dfr(
+  state_zone_pairs,
+  function(zone_pair) {
+    keep <- state_test_dat$margin_zone %in% zone_pair
+    pair_dat <- droplevels(state_test_dat[keep, ])
+    pair_dist <- dist(state_vars_3d[keep, , drop = FALSE])
+    pair_permutations <- permute::how(
+      nperm = 9999,
+      blocks = pair_dat$transect_id
+    )
+    pair_test <- adonis2(
+      pair_dist ~ margin_zone,
+      data = pair_dat,
+      permutations = pair_permutations
+    )
+
+    tibble(
+      contrast = paste(zone_pair, collapse = " vs "),
+      n_transects = n_distinct(pair_dat$transect_id),
+      pseudo_f = pair_test$F[1],
+      r_squared = pair_test$R2[1],
+      p_value = pair_test$`Pr(>F)`[1]
+    )
+  }
+) %>%
+  mutate(
+    p_holm = p.adjust(p_value, method = "holm")
+  )
+
+# The two-dimensional test corresponds to the axes used to draw the ellipses.
+state_vars_2d <- state_test_dat %>%
+  select(mean_prop_exposed, shannon) %>%
+  scale() %>%
+  as.data.frame()
+
+state_dist_2d <- dist(state_vars_2d)
+
+set.seed(2693)
+
+state_permanova_2d <- adonis2(
+  state_dist_2d ~ margin_zone,
+  data = state_test_dat,
+  permutations = state_permutations
+)
+
+state_dispersion_2d <- betadisper(
+  state_dist_2d,
+  group = state_test_dat$margin_zone,
+  type = "median"
+)
+
+state_permdisp_2d <- permutest(
+  state_dispersion_2d,
+  permutations = state_permutations
+)
+
+adonis_row <- function(test, term = "Model") {
+  as.data.frame(test)[term, , drop = FALSE]
+}
+
+dispersion_row <- function(test, term = "Groups") {
+  as.data.frame(test$tab)[term, , drop = FALSE]
+}
+
+state_permanova_summary <- bind_rows(
+  tibble(
+    analysis = "Three-variable state PERMANOVA",
+    n_transects = n_distinct(state_test_dat$transect_id),
+    n_sites = n_distinct(state_test_dat$site),
+    n_state_vectors = nrow(state_test_dat),
+    df_num = adonis_row(state_permanova_3d)$Df,
+    df_den = adonis_row(state_permanova_3d, "Residual")$Df,
+    statistic = adonis_row(state_permanova_3d)$F,
+    r_squared = adonis_row(state_permanova_3d)$R2,
+    p_value = adonis_row(state_permanova_3d)$`Pr(>F)`
+  ),
+  tibble(
+    analysis = "Three-variable state PERMDISP",
+    n_transects = n_distinct(state_test_dat$transect_id),
+    n_sites = n_distinct(state_test_dat$site),
+    n_state_vectors = nrow(state_test_dat),
+    df_num = dispersion_row(state_permdisp_3d)$Df,
+    df_den = dispersion_row(state_permdisp_3d, "Residuals")$Df,
+    statistic = dispersion_row(state_permdisp_3d)$F,
+    r_squared = NA_real_,
+    p_value = dispersion_row(state_permdisp_3d)$`Pr(>F)`
+  ),
+  tibble(
+    analysis = "Two-variable ellipse-plane PERMANOVA",
+    n_transects = n_distinct(state_test_dat$transect_id),
+    n_sites = n_distinct(state_test_dat$site),
+    n_state_vectors = nrow(state_test_dat),
+    df_num = adonis_row(state_permanova_2d)$Df,
+    df_den = adonis_row(state_permanova_2d, "Residual")$Df,
+    statistic = adonis_row(state_permanova_2d)$F,
+    r_squared = adonis_row(state_permanova_2d)$R2,
+    p_value = adonis_row(state_permanova_2d)$`Pr(>F)`
+  ),
+  tibble(
+    analysis = "Two-variable ellipse-plane PERMDISP",
+    n_transects = n_distinct(state_test_dat$transect_id),
+    n_sites = n_distinct(state_test_dat$site),
+    n_state_vectors = nrow(state_test_dat),
+    df_num = dispersion_row(state_permdisp_2d)$Df,
+    df_den = dispersion_row(state_permdisp_2d, "Residuals")$Df,
+    statistic = dispersion_row(state_permdisp_2d)$F,
+    r_squared = NA_real_,
+    p_value = dispersion_row(state_permdisp_2d)$`Pr(>F)`
+  )
+)
+
+state_dispersion_by_zone <- tibble(
+  margin_zone = state_test_dat$margin_zone,
+  distance_to_median_3d = state_dispersion_3d$distances
+) %>%
+  group_by(margin_zone) %>%
+  summarize(
+    n_transects = n(),
+    mean_distance_to_median = mean(distance_to_median_3d),
+    sd_distance_to_median = sd(distance_to_median_3d),
+    .groups = "drop"
+  )
+
+write_csv(
+  state_permanova_summary,
+  file.path(fig_dir, "Fig4_state_permanova_and_dispersion.csv")
+)
+
+write_csv(
+  state_pairwise_permanova_3d,
+  file.path(fig_dir, "Fig4_state_pairwise_permanova.csv")
+)
+
+write_csv(
+  state_dispersion_by_zone,
+  file.path(fig_dir, "Fig4_state_dispersion_by_zone.csv")
+)
+
+################################################################################
 #Step 7 - join otter urchin-foraging intensity to margin-gradient states
 
 fig4_dat <- margin_state %>%
