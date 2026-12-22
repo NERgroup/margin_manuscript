@@ -102,7 +102,9 @@ all_urchin_dives <- forage_orig %>%
     crs = 4326,
     remove = FALSE
   ) %>%
-  st_transform(utm_crs)
+  st_transform(utm_crs) %>%
+  # The prey table can contain multiple urchin records for one dive.
+  distinct(year, foragdiv_id, .keep_all = TRUE)
 
 # This historical footprint replaces the earlier white-zone screen.
 focal_dives <- all_urchin_dives[
@@ -188,7 +190,7 @@ dives_in_plot <- focal_dives %>%
     signed_distance_m <= max_inside_bin_m
   ) %>%
   mutate(
-    # Centers of 20 m bins: ..., -20, 0, 20, ...
+    # The zero-centered bin pools dives from about 10 m outside to 10 m inside.
     dist_bin_m = round(
       signed_distance_m / dist_bin_width_m
     ) * dist_bin_width_m
@@ -198,8 +200,8 @@ distance_summary <- dives_in_plot %>%
   st_drop_geometry() %>%
   group_by(dist_bin_m) %>%
   summarise(
-    n_dives = n(),
-    n_bouts = n_distinct(bout, na.rm = TRUE),
+    n_dives = n_distinct(foragdiv_id),
+    n_bouts = n_distinct(year, bout, na.rm = TRUE),
     .groups = "drop"
   ) %>%
   complete(
@@ -302,10 +304,9 @@ map_panel <- function(
     geom_sf(
       data = historical_extent %>%
         st_transform(4326),
-      aes(fill = "Historical canopy extent"),
+      aes(fill = "Occupiable canopy area"),
       color = NA,
-      alpha = 0.35,
-      show.legend = TRUE
+      alpha = 0.35
     ) +
     
     # Annual Planet canopy: green, above historical extent
@@ -313,10 +314,9 @@ map_panel <- function(
       data = annual_canopy %>%
         filter(year == focal_year) %>%
         st_transform(4326),
-      aes(fill = "Annual kelp canopy"),
+      aes(fill = "Canopy presence"),
       color = NA,
-      alpha = 0.72,
-      show.legend = TRUE
+      alpha = 0.72
     ) +
     
     geom_sf(
@@ -338,26 +338,50 @@ map_panel <- function(
       fill = "#7570B3",
       size = 0.65,
       alpha = 0.4,
-      show.legend = TRUE
+      show.legend = FALSE
+    ) +
+    geom_point(
+      data = data.frame(longitude = -121.9, latitude = 36.6),
+      aes(
+        x = longitude,
+        y = latitude,
+        shape = "Successful urchin dive"
+      ),
+      inherit.aes = FALSE,
+      color = "black",
+      fill = "#7570B3",
+      size = 0.65,
+      alpha = 0
+    ) +
+
+    scale_x_continuous(
+      breaks = seq(-121.98, -121.88, by = 0.02),
+      labels = function(x) {
+        ifelse(
+          seq_along(x) %% 2 == 1,
+          scales::label_number(accuracy = 0.01)(x),
+          ""
+        )
+      }
     ) +
     
     scale_fill_manual(
       values = c(
-        "Historical canopy extent" = "#74B9E0",
-        "Annual kelp canopy" = "#1B9E77"
+        "Occupiable canopy area" = "#74B9E0",
+        "Canopy presence" = "#1B9E77"
       ),
       breaks = c(
-        "Historical canopy extent",
-        "Annual kelp canopy"
+        "Occupiable canopy area",
+        "Canopy presence"
       ),
-      name = NULL
+      name = "Canopy layers"
     ) +
     
     scale_shape_manual(
       values = c(
         "Successful urchin dive" = 21
       ),
-      name = NULL
+      name = "Successful dive"
     ) +
     
     guides(
@@ -380,24 +404,14 @@ map_panel <- function(
       )
     ) +
     
-    annotation_north_arrow(
-      location = "tr",
-      which_north = "true",
-      height = unit(0.5, "cm"),
-      width = unit(0.5, "cm"),
-      style = north_arrow_orienteering(
-        text_col = NA
-      )
-    ) +
-    
     annotation_scale(
       location = "br",
       width_hint = 0.25,
-      text_cex = 0.8
+      text_cex = 1
     ) +
     
     coord_sf(
-      xlim = c(-121.99, -121.88),
+      xlim = c(-121.99, -121.87),
       ylim = c(36.53, 36.64),
       expand = FALSE
     ) +
@@ -416,12 +430,12 @@ map_panel <- function(
       panel.background = element_rect(fill = "white"),
       plot.tag = element_text(size = 14),
       plot.title = element_text(
-        size = 12,
+        size = 15,
         face = "bold"
       ),
       plot.title.position = "panel",
       axis.text = element_text(
-        size = 8.5,
+        size = 11,
         color = "black"
       ),
       axis.title = element_blank(),
@@ -432,24 +446,35 @@ map_panel <- function(
         fill = NA,
         color = NA
       ),
+      legend.title = element_blank(),
       legend.key = element_blank(),
       legend.text = element_text(
-        size = 8.5,
+        size = 11,
         color = "black"
       ),
       legend.spacing.y = unit(0.03, "cm"),
       legend.key.height = unit(0.45, "cm"),
-      legend.key.width = unit(0.45, "cm")
+      legend.key.width = unit(0.45, "cm"),
+      plot.margin = margin(2, 2, 0, 2)
     )
   
   if (include_inset) {
     p <- p +
       annotation_custom(
         grob = ca_inset_grob,
-        xmin = -121.9020,
-        xmax = -121.8750,
-        ymin = 36.618,
-        ymax = 36.640
+        xmin = -121.9065,
+        xmax = -121.8575,
+        ymin = 36.6093,
+        ymax = 36.6398
+      ) +
+      annotation_north_arrow(
+        location = "tl",
+        which_north = "true",
+        height = unit(0.5, "cm"),
+        width = unit(0.5, "cm"),
+        style = north_arrow_orienteering(
+          text_col = NA
+        )
       )
   }
   
@@ -479,6 +504,10 @@ B <- map_panel(
 # 7. Panel C: successful urchin dives and bouts
 ################################################################################
 
+# Rescale bouts to the dive axis; the secondary axis converts them back.
+bout_scale_factor <- max(distance_summary$n_dives, na.rm = TRUE) /
+  max(distance_summary$n_bouts, na.rm = TRUE)
+
 plot_counts <- distance_summary %>%
   pivot_longer(
     cols = c(n_dives, n_bouts),
@@ -486,6 +515,11 @@ plot_counts <- distance_summary %>%
     values_to = "count"
   ) %>%
   mutate(
+    count_plot = if_else(
+      measure == "n_bouts",
+      count * bout_scale_factor,
+      as.numeric(count)
+    ),
     measure = factor(
       measure,
       levels = c("n_dives", "n_bouts"),
@@ -500,7 +534,7 @@ C <- ggplot(
   plot_counts,
   aes(
     x = dist_bin_m,
-    y = count,
+    y = count_plot,
     color = measure
   )
 ) +
@@ -550,9 +584,14 @@ C <- ggplot(
   ) +
   
   scale_y_continuous(
-    expand = expansion(
-      mult = c(0, 0.13)
-    )
+    name = "Dive count",
+    breaks = scales::breaks_pretty(n = 5),
+    sec.axis = sec_axis(
+      ~ . / bout_scale_factor,
+      name = "Bout count",
+      breaks = scales::breaks_pretty(n = 5)
+    ),
+    expand = expansion(mult = c(0, 0.13))
   ) +
   
   labs(
@@ -560,7 +599,6 @@ C <- ggplot(
       "Distance to nearest annual kelp canopy edge ",
       "(m; outside −, inside +)"
     ),
-    y = "Count",
     tag = "C"
   ) +
   
@@ -570,15 +608,19 @@ C <- ggplot(
     panel.grid = element_blank(),
     plot.tag = element_text(size = 14),
     axis.text = element_text(
-      size = 11,
+      size = 13,
       color = "black"
     ),
+    axis.text.y.right = element_text(color = "#7652A5"),
     axis.title = element_text(
-      size = 12,
+      size = 14,
       color = "black"
     ),
-    legend.position = "top",
-    legend.text = element_text(size = 10)
+    axis.title.y.left = element_text(color = "#262626"),
+    axis.title.y.right = element_text(color = "#7652A5"),
+    legend.position = "bottom",
+    legend.text = element_text(size = 12),
+    plot.margin = margin(0, 2, 2, 2)
   )
 
 ################################################################################
@@ -599,7 +641,7 @@ final_figure <- ggarrange(
   C,
   ncol = 1,
   nrow = 2,
-  heights = c(1, 0.75),
+  heights = c(1.1, 0.75),
   align = "v"
 )
 
@@ -611,7 +653,7 @@ ggsave(
     "Fig2_urchin_dives_bouts_historical_extent.png"
   ),
   plot = final_figure,
-  width = 10,
+  width = 12,
   height = 10,
   dpi = 600,
   bg = "white"
