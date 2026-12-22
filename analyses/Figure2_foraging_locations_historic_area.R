@@ -14,6 +14,7 @@ librarian::shelf(
 
 years_to_analyze <- c(2024L, 2025L)
 dist_bin_width_m <- 20
+dive_proximity_threshold_m <- 20
 max_outside_m <- 200
 utm_crs <- 32610
 
@@ -215,6 +216,26 @@ distance_summary <- dives_in_plot %>%
       n_bouts = 0L
     )
   )
+
+dive_proximity_summary <- dives_in_plot %>%
+  st_drop_geometry() %>%
+  summarise(
+    n_plotted_dives = n_distinct(year, foragdiv_id),
+    n_within_20m = sum(
+      abs(signed_distance_m) <= dive_proximity_threshold_m
+    ),
+    pct_within_20m = 100 * n_within_20m / n_plotted_dives,
+    n_in_bins_centered_at_edge_and_20m_inside = sum(
+      dist_bin_m %in% c(0, dist_bin_width_m)
+    ),
+    pct_in_bins_centered_at_edge_and_20m_inside =
+      100 * n_in_bins_centered_at_edge_and_20m_inside / n_plotted_dives
+  )
+
+write_csv(
+  dive_proximity_summary,
+  file.path(fig_dir, "Fig2_dive_proximity_summary.csv")
+)
 
 write_csv(
   distance_summary,

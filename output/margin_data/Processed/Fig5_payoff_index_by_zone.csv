@@ -1,0 +1,10 @@
+margin_zone,concealment_penalty,mean_payoff_index,n_sites,concealment_scenario
+Barren side,0,481.5341156644405,6,No concealment penalty
+Barren side,0.5,402.06150531743117,6,Intermediate penalty
+Barren side,1,351.39376611616746,6,Full exposed-fraction penalty
+Forest side,0,302.0701603015459,7,No concealment penalty
+Forest side,0.5,81.07830226151742,7,Intermediate penalty
+Forest side,1,56.50385397124194,7,Full exposed-fraction penalty
+Margin,0,932.7038840281671,6,No concealment penalty
+Margin,0.5,451.75883132826146,6,Intermediate penalty
+Margin,1,285.90856876340433,6,Full exposed-fraction penalty

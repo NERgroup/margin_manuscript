@@ -112,6 +112,11 @@ bray_from_margin <- comm_margin %>%
 biodiv_margin <- biodiv_margin %>%
   left_join(bray_from_margin, by = "dist_from_margin")
 
+write_csv(
+  biodiv_margin,
+  file.path(fig_dir, "Fig3_pooled_community_metrics_by_distance.csv")
+)
+
 ################################################################################
 #Step 7 - make long plotting table
 

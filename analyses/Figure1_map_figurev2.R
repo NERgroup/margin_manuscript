@@ -197,6 +197,28 @@ margin_plot_dat <- margin_dat_raw %>%
       coalesce(den_pterygophora, 0)
   )
 
+margin_zone_summary <- margin_plot_dat %>%
+  group_by(margin_zone) %>%
+  summarize(
+    n_segments = n(),
+    n_kelp = sum(!is.na(macro_density)),
+    mean_kelp_density = mean(macro_density, na.rm = TRUE),
+    se_kelp_density = sd(macro_density, na.rm = TRUE) / sqrt(n_kelp),
+    n_purple_urchin = sum(!is.na(den_purple_urchin)),
+    mean_purple_urchin_density = mean(den_purple_urchin, na.rm = TRUE),
+    se_purple_urchin_density =
+      sd(den_purple_urchin, na.rm = TRUE) / sqrt(n_purple_urchin),
+    n_concealment = sum(!is.na(prop_concealed)),
+    mean_prop_concealed = mean(prop_concealed, na.rm = TRUE),
+    se_prop_concealed = sd(prop_concealed, na.rm = TRUE) / sqrt(n_concealment),
+    .groups = "drop"
+  )
+
+write_csv(
+  margin_zone_summary,
+  file.path(fig_dir, "Fig1_margin_zone_summary.csv")
+)
+
 behavior_sum <- margin_plot_dat %>%
   group_by(dist_from_margin) %>%
   summarize(
